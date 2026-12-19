@@ -3,33 +3,135 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Входящие заявки</title>
+  <title>Входящие заявки · Neowise</title>
   <style>
-    body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
-    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
-    button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0 auto; max-width: 720px; padding: 6vh 16px;
+      background: #f5f7fb; color: #152341;
+      font: 16px/1.5 system-ui, sans-serif;
+    }
+    header { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 700; }
+    h1 { font-size: clamp(26px, 5vw, 34px); letter-spacing: -.8px; margin: 32px 0 16px; }
+    form, #result:not(:empty) {
+      background: white; border: 1px solid #e1e6f0; border-radius: 16px;
+      padding: clamp(16px, 4vw, 26px); box-shadow: 0 6px 26px #16285406;
+    }
+    label, strong { font-weight: 600; }
+    textarea {
+      display: block; width: 100%; margin: 10px 0 16px; padding: 14px;
+      font: inherit; color: inherit; border: 1px solid #bfc9dc; border-radius: 10px;
+      resize: vertical; min-height: 100px;
+    }
+    :focus-visible { outline: 3px solid #adc1fd; outline-offset: 2px; }
+    button {
+      background: #3156ce; color: white; font: inherit; font-weight: 600;
+      padding: 11px 20px; border: none; border-radius: 10px; cursor: pointer;
+    }
+    button:hover { background: #2247be; }
+    button:disabled { opacity: .7; cursor: wait; }
+    #result { margin-top: 16px; overflow-wrap: anywhere; }
+    #result[data-state="manual"] { background: #fff7e6; border-color: #efcf89; color: #804608; }
+    #result[data-state="invalid"] { background: #fff2f3; color: #a02236; border-color: #f3c6cb; }
+    .topic { display: inline-block; background: #e6f6f0; color: #05634c; border-radius: 7px; padding: 4px 10px; margin-bottom: 16px; }
+    p { margin: 6px 0 0; white-space: pre-wrap; }
+    small { display: block; color: #576782; margin-top: 16px; }
+    @media (max-width: 480px) { button { width: 100%; } }
   </style>
 </head>
 <body>
-  <h1>Входящие заявки</h1>
-  <form>
-    <label for="message">Текст заявки</label>
-    <textarea id="message" rows="4"></textarea>
-    <button type="submit">Разобрать заявку</button>
-  </form>
-  <pre id="result" aria-live="polite"></pre>
+  <header>
+    <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32">
+      <rect width="32" height="32" rx="9" fill="#3156ce"/>
+      <path d="M9 23V9l14 14V9" fill="none" stroke="white" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>
+    Neowise
+  </header>
+  <main>
+    <h1>Входящие заявки</h1>
+    <form>
+      <label for="message">Текст заявки</label>
+      <textarea id="message" rows="4" placeholder="Например, сколько стоит доставка в Новосибирск?"></textarea>
+      <button type="submit">Разобрать заявку</button>
+    </form>
+    <section id="result" aria-live="polite" aria-atomic="true"></section>
+    <small>Ответ клиенту не отправляется автоматически. Проверьте черновик перед отправкой.</small>
+  </main>
   <script type="module">
     const form = document.querySelector("form");
+    const message = document.querySelector("#message");
     const result = document.querySelector("#result");
+    const submit = form.querySelector("button");
+    const topics = { delivery: "Доставка", pricing: "Цена", other: "Другое" };
+    let active;
+
+    function clear() {
+      active?.abort();
+      active = undefined;
+      submit.disabled = false;
+      result.replaceChildren();
+      delete result.dataset.state;
+      message.removeAttribute("aria-invalid");
+    }
+
+    function invalid() {
+      result.dataset.state = "invalid";
+      result.textContent = "Введите текст заявки.";
+      message.setAttribute("aria-invalid", "true");
+      message.focus();
+    }
+
+    function manual() {
+      result.dataset.state = "manual";
+      result.textContent = "Нужен ручной разбор. Не удалось подготовить черновик. Прочитайте заявку и составьте ответ самостоятельно.";
+    }
+
+    function ready({ topic, draft }) {
+      const tag = document.createElement("div");
+      tag.className = "topic";
+      tag.textContent = "Тема: " + topics[topic];
+      const label = document.createElement("strong");
+      label.textContent = "Черновик ответа";
+      const text = document.createElement("p");
+      text.textContent = draft;
+      result.replaceChildren(tag, document.createElement("br"), label, text);
+    }
+
+    message.addEventListener("input", clear);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      clear();
+      const text = message.value.trim();
+      if (!text) return invalid();
+
+      const controller = new AbortController();
+      active = controller;
+      submit.disabled = true;
+      result.textContent = "Разбираем заявку…";
+      try {
+        const response = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal: controller.signal,
+        });
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        if (response.status === 400 && data?.status === "invalid_input") return invalid();
+        if (response.ok && data?.status === "ready" && Object.hasOwn(topics, data.topic)
+            && typeof data.draft === "string" && data.draft.trim()) {
+          ready(data);
+        } else {
+          manual();
+        }
+      } catch {
+        if (!controller.signal.aborted) manual();
+      } finally {
+        if (active === controller) {
+          active = undefined;
+          submit.disabled = false;
+        }
+      }
     });
   </script>
 </body>

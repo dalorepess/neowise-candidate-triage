@@ -9,15 +9,45 @@ function json(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
+const topics = new Set(["delivery", "pricing", "other"]);
+const manualReview = { status: "manual_review", topic: null, draft: null };
+const modelTimeoutMs = 300;
+
+function hasText(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+async function triage(text) {
+  try {
+    const raw = await classify(text, { signal: AbortSignal.timeout(modelTimeoutMs) });
+    const result = JSON.parse(raw);
+    if (!topics.has(result?.topic) || !hasText(result.draft)) {
+      return manualReview;
+    }
+    return { status: "ready", topic: result.topic, draft: result.draft.trim() };
+  } catch {
+    // A provider error, abort or invalid model JSON requires a human decision.
+    return manualReview;
+  }
+}
+
 async function handleTriage(request, response) {
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);
-  const { text } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const result = JSON.parse(await classify(text));
-  return json(response, 200, { status: "ready", ...result });
+
+  let text;
+  try {
+    text = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.text;
+  } catch {
+    return json(response, 400, { status: "invalid_input" });
+  }
+  if (!hasText(text)) {
+    return json(response, 400, { status: "invalid_input" });
+  }
+  return json(response, 200, await triage(text.trim()));
 }
 
-createServer(async (request, response) => {
+export const server = createServer(async (request, response) => {
   if (request.method === "GET" && request.url === "/") {
     response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     response.end(html);
